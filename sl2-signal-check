@@ -138,7 +138,7 @@ def main():
     ap.add_argument("-d", "--seconds", type=int, default=3, help="seconds to record (default 3)")
     ap.add_argument("-c", "--card", type=int, help="ALSA card index (default: autodetect)")
     ap.add_argument("--sl3", action="store_true", help="with --card: the card is an SL3")
-    ap.add_argument("-d", "--deck", type=int, default=1,
+    ap.add_argument("--deck", type=int, default=1,
                     help="deck to analyse: 1 = CH1-2, 2 = CH3-4, 3 = CH5-6 (SL3)")
     args = ap.parse_args()
 
