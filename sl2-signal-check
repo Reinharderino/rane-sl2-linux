@@ -138,6 +138,8 @@ def main():
     ap.add_argument("-d", "--seconds", type=int, default=3, help="seconds to record (default 3)")
     ap.add_argument("-c", "--card", type=int, help="ALSA card index (default: autodetect)")
     ap.add_argument("--sl3", action="store_true", help="with --card: the card is an SL3")
+    ap.add_argument("-d", "--deck", type=int, default=1,
+                    help="deck to analyse: 1 = CH1-2, 2 = CH3-4, 3 = CH5-6 (SL3)")
     args = ap.parse_args()
 
     for t in ("arecord", "aplay"):
@@ -170,8 +172,13 @@ def main():
         tag = f"{RED}  CLIPPING ({clipped} samples){OFF}" if clipped else ""
         print(f"  CH{i+1}: peak {fmt(db(pk))} dBFS   rms {fmt(db(rms))} dBFS{tag}")
 
-    pk1, rms1, clip1 = stats[0]
-    pk2, rms2, clip2 = stats[1]
+    a = 2 * (args.deck - 1)
+    if a + 1 >= CHANNELS:
+        die(f"deck {args.deck} does not exist on the {MODEL}")
+    b = a + 1
+    ca, cb = f"CH{a+1}", f"CH{b+1}"
+    pk1, rms1, clip1 = stats[a]
+    pk2, rms2, clip2 = stats[b]
 
     if clip1 or clip2:
         problems.append(
@@ -184,13 +191,14 @@ def main():
             "Level too low. Typically the turntable is on LINE with the Rane on\n"
             "     PHONO, or the other way around, or the needle is lifted. Set both switches to PHONO.")
 
-    if db(max(stats[2][1], stats[3][1])) > -40:
-        notes.append("Channels 3-4 carry signal: a second turntable is connected.")
+    for i in range(0, CHANNELS, 2):
+        if i != a and db(max(stats[i][1], stats[i + 1][1])) > -40:
+            notes.append(f"Channels {i+1}-{i+2} carry signal: try --deck {i // 2 + 1}.")
 
     print(f"\n{BOLD}Reference tone{OFF}  (Serato CV02 = 1000 Hz)")
-    f1, m1 = dominant(ch[0], RATE)
-    f2, m2 = dominant(ch[1], RATE)
-    print(f"  CH1: {f1:7.1f} Hz     CH2: {f2:7.1f} Hz")
+    f1, m1 = dominant(ch[a], RATE)
+    f2, m2 = dominant(ch[b], RATE)
+    print(f"  {ca}: {f1:7.1f} Hz     {cb}: {f2:7.1f} Hz")
 
     if m1 / FULL < 1e-5:
         problems.append(
@@ -210,7 +218,7 @@ def main():
             notes.append(f"Frequency correct, deviation {off:+.2f}% (your turntable's accuracy).")
 
     print(f"\n{BOLD}Quadrature{OFF}  (both channels must be 90 degrees apart)")
-    g1, g2 = goertzel(ch[0][:8192], f1, RATE), goertzel(ch[1][:8192], f1, RATE)
+    g1, g2 = goertzel(ch[a][:8192], f1, RATE), goertzel(ch[b][:8192], f1, RATE)
     if abs(g1) / FULL < 1e-5 or abs(g2) / FULL < 1e-5:
         print("  not measurable: a channel has no signal")
         problems.append("One of the two channels has no signal. Check that turntable's RCA cable.")
@@ -218,7 +226,7 @@ def main():
         d = math.degrees(math.atan2((g2 / g1).imag, (g2 / g1).real))
         ok = 60 < abs(d) < 120
         col = GRN if ok else RED
-        print(f"  phase CH1-CH2: {col}{d:+.1f} degrees{OFF}   "
+        print(f"  phase {ca}-{cb}: {col}{d:+.1f} degrees{OFF}   "
               f"{'correct' if ok else 'OUT OF QUADRATURE'}")
         if not ok:
             problems.append(
