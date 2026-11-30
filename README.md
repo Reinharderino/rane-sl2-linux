@@ -392,6 +392,20 @@ the SL3's EEPROM or change its USB identity.
 
 Output channels match the inputs: 1-2 Aux, 3-4 left deck, 5-6 right deck.
 
+PipeWire claims the SL3 too (as "SL 3 Analog Surround 2.1"). To keep it off
+the device, as in "Keep PipeWire off the device" below, a rule matching the
+USB IDs avoids looking up the device name:
+
+```
+# ~/.config/wireplumber/wireplumber.conf.d/51-rane-sl3.conf
+monitor.alsa.rules = [
+  {
+    matches = [{ device.vendor.id = "0x1cc5", device.product.id = "0x0001" }]
+    actions = { update-props = { device.disabled = true } }
+  }
+]
+```
+
 In Mixxx the SL3 shows `S24_3LE`; Mixxx converts it. `sl2-signal-check` uses
 `plughw` for the SL3 for the same reason.
 
