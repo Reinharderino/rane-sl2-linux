@@ -362,12 +362,11 @@ differences that the quirk accounts for:
 | Sample format | 24 bit in 4 byte slots, `S32_LE` | 24 bit packed in 3 bytes, `S24_3LE` |
 | Interface 3 | HID, left to `usbhid` | vendor specific, ignored by the quirk |
 
-**The 44100 Hz rate is provisional.** It is copied from the SL2, not
-measured on an SL3. Before installing, run `sudo ./sl3-clock-probe` (needs
-`pyusb`): if the SL3 answers the clock requests the SL2 stalls, the quirk can
-declare its real rates. After installing, `./sl2-signal-check` measures the
-rate from the timecode tone: 1000 Hz means 44100 is right, about 919 Hz means
-the hardware runs at 48000.
+The SL3 runs at a fixed **48000 Hz**, not the SL2's 44100. Like the SL2 it
+stalls the UAC2 clock requests (`sl3-clock-probe` gets a pipe error), so the
+rate was measured: the 1 kHz timecode tone read 919 Hz with the stream
+declared as 44100, the 44100/48000 ratio. In Mixxx, set the sample rate to
+**48000 Hz** for the SL3.
 
 In Mixxx the SL3 shows `S24_3LE`; Mixxx converts it. `sl2-signal-check` uses
 `plughw` for the SL3 for the same reason.

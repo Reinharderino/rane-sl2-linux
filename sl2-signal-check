@@ -146,13 +146,13 @@ def main():
         if not shutil.which(t):
             die(f"'{t}' is missing. Install alsa-utils.")
 
-    global CHANNELS, PCM, MODEL
+    global CHANNELS, PCM, MODEL, RATE
     if args.card is not None:
         card, MODEL = args.card, ("SL3" if args.sl3 else "SL2")
     else:
         card, MODEL = find_card()
     if MODEL == "SL3":
-        CHANNELS, PCM = 6, "plughw"
+        CHANNELS, PCM, RATE = 6, "plughw", 48000
     print(f"{BOLD}Rane {MODEL} on card {card}{OFF}")
     if busy(card):
         die("the device is in use. Close Mixxx (or any other audio program) and try again.")
@@ -210,7 +210,7 @@ def main():
             problems.append(
                 f"The tone is {off:+.1f}% off from 1000 Hz.\n"
                 f"     About -8.1% means the hardware runs at 48000 while the driver declares\n"
-                f"     44100 (on an SL3: the provisional rate in the quirk is wrong, report it).\n"
+                f"     44100: on an SL3, the installed module predates the 48 kHz fix.\n"
                 f"     A deviation close to +8.8% means the driver declares 48000 Hz\n"
                 f"     while the hardware runs at 44100: the module with the quirk is not\n"
                 f"     active. Check 'dkms status' and reload snd_usb_audio.")

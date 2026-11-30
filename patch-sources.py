@@ -93,13 +93,17 @@ SL3_ID = "0x1cc5, 0x0001"
 # descriptors (doc/lsusb-sl3.txt). Differences: 6 channels (3 stereo decks),
 # 24 bits packed in 3 byte subslots (S24_3LE), and interface 3 is vendor
 # class rather than HID, so it is matched too and must be ignored explicitly.
-# The 44.1 kHz rate is PROVISIONAL: assumed from the SL2, not yet measured.
+# Fixed 48 kHz, measured from the timecode tone (see the comment below).
 SL3_QUIRK = '''/*
  * Rane SL3 (Serato DVS interface).
  *
  * Same structure as the SL2: valid UAC2 class descriptors behind vendor
  * specific interface classes and no interface association descriptor.
  * Six channels each way (three stereo decks), 24 bits in 3 byte subslots.
+ *
+ * Like the SL2 it stalls UAC2_CS_RANGE and UAC2_CS_CUR for the clock, but it
+ * runs at a fixed 48 kHz: the 1 kHz Serato timecode reference reads back at
+ * 919 Hz when the stream is declared as 44.1 kHz (ratio 44100/48000).
  *
  * Interface 3 (control) is also vendor specific, so it matches this entry
  * and is ignored here instead of being left to usbhid.
@@ -121,11 +125,11 @@ SL3_QUIRK = '''/*
 \t\t\t\t\t.ep_attr = USB_ENDPOINT_XFER_ISOC |
 \t\t\t\t\t\t   USB_ENDPOINT_SYNC_ASYNC,
 \t\t\t\t\t.clock = 5,
-\t\t\t\t\t.rates = SNDRV_PCM_RATE_44100,
-\t\t\t\t\t.rate_min = 44100,
-\t\t\t\t\t.rate_max = 44100,
+\t\t\t\t\t.rates = SNDRV_PCM_RATE_48000,
+\t\t\t\t\t.rate_min = 48000,
+\t\t\t\t\t.rate_max = 48000,
 \t\t\t\t\t.nr_rates = 1,
-\t\t\t\t\t.rate_table = (unsigned int[]) { 44100 },
+\t\t\t\t\t.rate_table = (unsigned int[]) { 48000 },
 \t\t\t\t},
 \t\t\t},
 \t\t\t{
@@ -141,11 +145,11 @@ SL3_QUIRK = '''/*
 \t\t\t\t\t\t   USB_ENDPOINT_SYNC_ASYNC |
 \t\t\t\t\t\t   USB_ENDPOINT_USAGE_IMPLICIT_FB,
 \t\t\t\t\t.clock = 5,
-\t\t\t\t\t.rates = SNDRV_PCM_RATE_44100,
-\t\t\t\t\t.rate_min = 44100,
-\t\t\t\t\t.rate_max = 44100,
+\t\t\t\t\t.rates = SNDRV_PCM_RATE_48000,
+\t\t\t\t\t.rate_min = 48000,
+\t\t\t\t\t.rate_max = 48000,
 \t\t\t\t\t.nr_rates = 1,
-\t\t\t\t\t.rate_table = (unsigned int[]) { 44100 },
+\t\t\t\t\t.rate_table = (unsigned int[]) { 48000 },
 \t\t\t\t},
 \t\t\t},
 \t\t\t{ QUIRK_DATA_IGNORE(3) },
