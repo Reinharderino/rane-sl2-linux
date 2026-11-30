@@ -358,7 +358,7 @@ differences that the quirk accounts for:
 
 | | SL2 | SL3 |
 |---|---|---|
-| Channels each way | 4 | 6 (decks 1-2, 3-4, 5-6) |
+| Channels each way | 4 | 6: CH1-2 AUX, CH3-4 deck 1, CH5-6 deck 2 |
 | Sample format | 24 bit in 4 byte slots, `S32_LE` | 24 bit packed in 3 bytes, `S24_3LE` |
 | Interface 3 | HID, left to `usbhid` | vendor specific, ignored by the quirk |
 

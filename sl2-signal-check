@@ -138,8 +138,9 @@ def main():
     ap.add_argument("-d", "--seconds", type=int, default=3, help="seconds to record (default 3)")
     ap.add_argument("-c", "--card", type=int, help="ALSA card index (default: autodetect)")
     ap.add_argument("--sl3", action="store_true", help="with --card: the card is an SL3")
-    ap.add_argument("--deck", type=int, default=1,
-                    help="deck to analyse: 1 = CH1-2, 2 = CH3-4, 3 = CH5-6 (SL3)")
+    ap.add_argument("--deck", type=int,
+                    help="channel pair to analyse: 1 = CH1-2, 2 = CH3-4, 3 = CH5-6. "
+                         "Default: CH1-2 on the SL2, CH3-4 on the SL3 (its CH1-2 is AUX)")
     args = ap.parse_args()
 
     for t in ("arecord", "aplay"):
@@ -172,6 +173,8 @@ def main():
         tag = f"{RED}  CLIPPING ({clipped} samples){OFF}" if clipped else ""
         print(f"  CH{i+1}: peak {fmt(db(pk))} dBFS   rms {fmt(db(rms))} dBFS{tag}")
 
+    if args.deck is None:
+        args.deck = 2 if MODEL == "SL3" else 1
     a = 2 * (args.deck - 1)
     if a + 1 >= CHANNELS:
         die(f"deck {args.deck} does not exist on the {MODEL}")
