@@ -92,7 +92,7 @@ SL3_ID = "0x1cc5, 0x0001"
 # Same UAC2-behind-vendor-class layout as the SL2, read from the SL3's own
 # descriptors (doc/lsusb-sl3.txt). Differences: 6 channels (3 stereo decks),
 # 24 bits packed in 3 byte subslots (S24_3LE), and interface 3 is vendor
-# class rather than HID, so it is matched too and must be ignored explicitly.
+# class rather than HID, so only interface 0 is matched and 3 stays free.
 # Fixed 48 kHz, measured from the timecode tone (see the comment below).
 SL3_QUIRK = '''/*
  * Rane SL3 (Serato DVS interface).
@@ -105,11 +105,23 @@ SL3_QUIRK = '''/*
  * runs at a fixed 48 kHz: the 1 kHz Serato timecode reference reads back at
  * 919 Hz when the stream is declared as 44.1 kHz (ratio 44100/48000).
  *
- * Interface 3 (control) is also vendor specific, so it matches this entry
- * and is ignored here instead of being left to usbhid.
+ * Only interface 0 is matched; the composite claims 1 and 2 from it.
+ * Interface 3 (a vendor-class HID pipe that selects USB audio or analogue
+ * thru per output) is left unbound for user space: if snd-usb-audio owned
+ * it, detaching it would disconnect the whole card.
+ *
+ * Capture (EP 0x82) is the implicit feedback source for playback, as in
+ * Rane's own driver, which sizes each OUT packet from the last IN packet.
  */
 {
-\tUSB_DEVICE_VENDOR_SPEC(0x1cc5, 0x0001),
+\t.match_flags = USB_DEVICE_ID_MATCH_VENDOR |
+\t\t       USB_DEVICE_ID_MATCH_PRODUCT |
+\t\t       USB_DEVICE_ID_MATCH_INT_CLASS |
+\t\t       USB_DEVICE_ID_MATCH_INT_NUMBER,
+\t.idVendor = 0x1cc5,
+\t.idProduct = 0x0001,
+\t.bInterfaceClass = USB_CLASS_VENDOR_SPEC,
+\t.bInterfaceNumber = 0,
 \tQUIRK_DRIVER_INFO {
 \t\tQUIRK_DATA_COMPOSITE {
 \t\t\t{ QUIRK_DATA_STANDARD_MIXER(0) },
@@ -152,7 +164,6 @@ SL3_QUIRK = '''/*
 \t\t\t\t\t.rate_table = (unsigned int[]) { 48000 },
 \t\t\t\t},
 \t\t\t},
-\t\t\t{ QUIRK_DATA_IGNORE(3) },
 \t\t\tQUIRK_COMPOSITE_END
 \t\t}
 \t}
@@ -161,7 +172,7 @@ SL3_QUIRK = '''/*
 
 SL3_FLAG = (
     "\tDEVICE_FLG(0x1cc5, 0x0001, /* Rane SL3 */\n"
-    "\t\t   QUIRK_FLAG_FIXED_RATE),\n"
+    "\t\t   QUIRK_FLAG_FIXED_RATE | QUIRK_FLAG_GENERIC_IMPLICIT_FB),\n"
 )
 
 DEVICES = [
@@ -219,8 +230,10 @@ def main():
 
     for name, vid_pid, quirk, flag in DEVICES:
         # The #undef closes the table; it has been there for many versions.
+        # the table entry is found by its comment: the SL3 entry has no
+        # "0x1cc5, 0x0001" literal (it matches on fields)
         insert_before(qt, "#undef USB_DEVICE_VENDOR_SPEC", quirk,
-                      f"{name} quirk entry", vid_pid)
+                      f"{name} quirk entry", f" * Rane {name} (Serato DVS interface)")
         # The flags table is walked linearly and returns on the first match,
         # so inserting at the top is safe and doesn't depend on vendor ordering.
         insert_after(qc, "static const struct usb_audio_quirk_flags_table quirk_flags_table[] = {",
