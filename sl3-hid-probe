@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Read-only look at the Rane SL3's control interface (interface 3).
+
+Interface 3 is a HID device behind a vendor class code: a HID descriptor,
+a 28 byte report descriptor and interrupt endpoints 0x81 IN / 0x01 OUT.
+Under Linux the SL3 stays in thru mode (inputs passed to outputs), so the
+host-side switch to computer playback most likely goes through here.
+
+This script only reads: the report descriptor, any feature/input reports
+the device answers, and a few seconds of interrupt IN traffic. It sends
+nothing to the OUT endpoint.
+
+Run as root with a control record spinning on deck 1. Needs python3-usb.
+"""
+import sys
+import time
+
+import usb.core
+
+VID, PID, IFACE = 0x1cc5, 0x0001, 3
+EP_IN = 0x81
+
+dev = usb.core.find(idVendor=VID, idProduct=PID)
+if dev is None:
+    sys.exit("SL3 (1cc5:0001) not found")
+
+detached = False
+if dev.is_kernel_driver_active(IFACE):
+    dev.detach_kernel_driver(IFACE)
+    detached = True
+usb.util.claim_interface(dev, IFACE)
+
+
+def hexs(b):
+    return " ".join(f"{x:02x}" for x in b)
+
+
+# 1. HID report descriptor (GET_DESCRIPTOR, type 0x22, to the interface)
+try:
+    rd = bytes(dev.ctrl_transfer(0x81, 0x06, 0x2200, IFACE, 256, timeout=1000))
+    print(f"report descriptor ({len(rd)} bytes): {hexs(rd)}")
+except usb.core.USBError as e:
+    print(f"report descriptor: no answer ({e})")
+
+# 2. GET_REPORT for input (1) and feature (3) reports, IDs 0-15
+for rtype, name in ((1, "input"), (3, "feature")):
+    for rid in range(16):
+        try:
+            r = bytes(dev.ctrl_transfer(0xA1, 0x01, (rtype << 8) | rid, IFACE, 64, timeout=300))
+            print(f"GET_REPORT {name} id {rid}: {hexs(r)}")
+        except usb.core.USBError:
+            pass
+
+# 3. Interrupt IN for 4 seconds
+print("interrupt IN for 4 s:")
+seen, end = {}, time.time() + 4
+while time.time() < end:
+    try:
+        r = bytes(dev.read(EP_IN, 64, timeout=200))
+    except usb.core.USBTimeoutError:
+        continue
+    except usb.core.USBError as e:
+        print(f"  read error: {e}")
+        break
+    seen[r] = seen.get(r, 0) + 1
+for r, n in seen.items():
+    print(f"  x{n}: {hexs(r)}")
+if not seen:
+    print("  nothing")
+
+usb.util.release_interface(dev, IFACE)
+if detached:
+    try:
+        dev.attach_kernel_driver(IFACE)
+    except usb.core.USBError:
+        pass
+print("\nPaste this whole output back.")

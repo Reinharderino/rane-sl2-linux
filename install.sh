@@ -166,6 +166,22 @@ dkms add -m "$PKG" -v "$VER"
 dkms build -m "$PKG" -v "$VER" -k "$KVER"
 dkms install -m "$PKG" -v "$VER" -k "$KVER" --force
 
+step "Installing the SL3 output switch"
+# The SL3 powers up with both deck outputs on analogue thru; sl3-thru routes
+# them to USB audio. udev runs it on every plug-in, in the background so a
+# slow device does not hold up udev.
+if python3 -c "import usb.core" 2>/dev/null; then
+    install -m 0755 "$HERE/sl3-thru" /usr/local/bin/sl3-thru
+    cat > /etc/udev/rules.d/90-rane-sl3.rules <<'RULE'
+# Rane SL3: route the deck outputs to USB audio when it is plugged in
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1cc5", ATTR{idProduct}=="0001", RUN+="/usr/bin/systemd-run --no-block /usr/local/bin/sl3-thru usb"
+RULE
+    udevadm control --reload
+    echo "  sl3-thru installed; the SL3 switches to USB audio on every plug-in"
+else
+    echo "  python3-usb is missing: skipped. Install it (sudo apt install python3-usb) and rerun"
+fi
+
 step "Done"
 dkms status | grep "$PKG" || true
 cat <<EOF

@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Ask a Rane SL3 which sample rates its clock supports.
+
+Sends the UAC2 GET RANGE and GET CUR requests for the sampling frequency
+control of clock source 5 (from doc/lsusb-sl3.txt). The SL2 stalls both;
+if the SL3 answers, the quirk can declare real rates instead of a
+provisional fixed 44100.
+
+Run as root. If a kernel driver owns interface 0, it is detached for the
+probe and reattached afterwards.
+Needs pyusb (pip install pyusb).
+"""
+import struct
+import sys
+
+import usb.core
+
+VID, PID = 0x1cc5, 0x0001
+CLOCK_ID, CTRL_IFACE = 5, 0
+SAM_FREQ_CONTROL = 0x01
+CUR, RANGE = 0x01, 0x02
+IN_CLASS_IFACE = 0xA1
+
+dev = usb.core.find(idVendor=VID, idProduct=PID)
+if dev is None:
+    sys.exit("SL3 (1cc5:0001) not found. Check with: lsusb | grep 1cc5")
+
+# Something (snd-usb-audio with the quirk, or another driver) may own the
+# control interface; usbfs then answers EBUSY. Detach it for the probe and
+# give it back afterwards.
+detached = False
+try:
+    if dev.is_kernel_driver_active(CTRL_IFACE):
+        dev.detach_kernel_driver(CTRL_IFACE)
+        detached = True
+        print(f"detached kernel driver from interface {CTRL_IFACE}")
+except (usb.core.USBError, NotImplementedError) as e:
+    print(f"could not detach kernel driver: {e}")
+
+w_value = SAM_FREQ_CONTROL << 8
+w_index = (CLOCK_ID << 8) | CTRL_IFACE
+
+
+def ask(req, length, label):
+    try:
+        data = bytes(dev.ctrl_transfer(IN_CLASS_IFACE, req, w_value, w_index, length, timeout=1000))
+    except usb.core.USBError as e:
+        print(f"{label}: no answer ({e})")
+        return None
+    print(f"{label}: {data.hex(' ')}")
+    return data
+
+
+cur = ask(CUR, 4, "GET CUR")
+if cur and len(cur) == 4:
+    print(f"  current rate: {struct.unpack('<I', cur)[0]} Hz")
+
+rng = ask(RANGE, 2 + 12 * 8, "GET RANGE")
+if rng and len(rng) >= 2:
+    n = struct.unpack_from("<H", rng)[0]
+    for i in range(n):
+        off = 2 + 12 * i
+        if off + 12 > len(rng):
+            break
+        lo, hi, step = struct.unpack_from("<III", rng, off)
+        print(f"  range {i}: {lo}-{hi} Hz, step {step}")
+
+if detached:
+    try:
+        dev.attach_kernel_driver(CTRL_IFACE)
+    except usb.core.USBError as e:
+        print(f"could not reattach driver ({e}); unplug and replug the SL3")
+
+print("\nPaste this whole output back so the quirk's rate can be set.")

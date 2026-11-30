@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Route the Rane SL3's outputs to USB audio or analogue thru.
+
+Protocol from pepeleedj/Rane-SL3-Macos-ARM-Driver, docs/SL3-COMMANDS.md
+(firmware 2.31/2.50): 64-byte reports on interface 3, EP 0x01 OUT /
+0x81 IN, [0] opcode, [1..4] tag, [5..] arguments; replies echo opcode
+and tag.
+
+  0x30                    get sample rate ([5..6] big-endian)
+  0x31 [5..6] rate        set 44100 or 48000 (the box resets at power-up)
+  0x32                    get the 22 control bytes in [5..26]
+  0x33 [5] idx [6] 1 [7] v  set one control byte
+  0x36 [5]=1              enable unsolicited reports
+
+Control bytes 8 / 14 / 20 are the output source for Aux (CH1-2),
+Left deck (CH3-4) and Right deck (CH5-6): 1 = USB audio, 0 = analogue
+thru. At power-up the box sets Aux = USB, decks = thru, which is why
+the decks only pass the turntables until a host changes them.
+
+Only the opcodes in SAFE are sent, and 0x33 only to bytes 8/14/20 with
+0 or 1. 0x02/0x16/0x17 write the boot EEPROM and 0x1a/0x1b re-enumerate
+the box; this script refuses them. 0x33 also rewrites EEPROM settings
+bytes, but only for indices 3/9/15 when they change, which it never sends.
+
+Usage: sudo ./sl3-thru [status | usb | thru]
+  usb   set 48000 Hz and route all three outputs to USB audio
+  thru  route all three outputs to analogue thru
+The settings last until the SL3 loses power. Needs python3-usb.
+"""
+import sys
+import time
+
+import usb.core
+import usb.util
+
+VID, PID, IFACE = 0x1cc5, 0x0001, 3
+EP_OUT, EP_IN = 0x01, 0x81
+SAFE = {0x00, 0x01, 0x0a, 0x30, 0x31, 0x32, 0x33, 0x36}
+ROUTE = {8: "Aux  (CH1-2)", 14: "Left (CH3-4)", 20: "Right(CH5-6)"}
+RATE = 48000
+
+mode = sys.argv[1] if len(sys.argv) > 1 else "status"
+if mode not in ("status", "usb", "thru"):
+    sys.exit(__doc__)
+
+dev = None
+for _ in range(20):                    # udev may run this before the device settles
+    dev = usb.core.find(idVendor=VID, idProduct=PID)
+    if dev is not None:
+        break
+    time.sleep(0.25)
+if dev is None:
+    sys.exit("SL3 (1cc5:0001) not found")
+
+detached = False
+for _ in range(20):
+    try:
+        if dev.is_kernel_driver_active(IFACE):
+            dev.detach_kernel_driver(IFACE)
+            detached = True
+        usb.util.claim_interface(dev, IFACE)
+        break
+    except usb.core.USBError:
+        time.sleep(0.25)
+else:
+    sys.exit("could not claim the SL3 control interface")
+
+tag = int(time.time()) & 0xFFFFFFFF
+
+
+def cmd(op, args=b""):
+    """Send one command and return its reply (matching opcode and tag)."""
+    global tag
+    if op not in SAFE:
+        raise ValueError(f"refusing opcode 0x{op:02x}")
+    if op == 0x33 and not (args[0] in ROUTE and args[1] == 1 and args[2] in (0, 1)):
+        raise ValueError("refusing 0x33 outside routing bytes 8/14/20")
+    tag = (tag + 1) & 0xFFFFFFFF
+    t = tag.to_bytes(4, "little")
+    dev.write(EP_OUT, (bytes([op]) + t + bytes(args)).ljust(64, b"\0"), timeout=1000)
+    end = time.time() + 2
+    while time.time() < end:
+        try:
+            r = bytes(dev.read(EP_IN, 64, timeout=200))
+        except usb.core.USBTimeoutError:
+            continue
+        if r[1:5] == t:
+            if r[0] == 0xFF:
+                raise RuntimeError(f"SL3 rejected opcode 0x{op:02x}")
+            return r
+    raise RuntimeError(f"no reply to opcode 0x{op:02x}")
+
+
+def show():
+    rate = int.from_bytes(cmd(0x30)[5:7], "big")
+    c = cmd(0x32)[5:27]
+    print(f"  rate        : {rate} Hz")
+    print("  inputs      : " + ", ".join(
+        f"{n} {'PHONO' if c[i] else 'LINE'}" for i, n in enumerate(("Aux", "Left", "Right"))))
+    for i, name in ROUTE.items():
+        print(f"  {name}: {'USB AUDIO' if c[i] else 'ANALOGUE THRU'}")
+
+
+try:
+    v = cmd(0x01)
+    print(f"firmware {v[5]}.{v[6]:02d}, high speed: {'yes' if cmd(0x0a)[5] == 2 else 'NO'}")
+    if mode == "status":
+        show()
+    else:
+        if mode == "usb":
+            cmd(0x31, RATE.to_bytes(2, "big"))
+        for i in ROUTE:
+            cmd(0x33, [i, 1, 1 if mode == "usb" else 0])
+        time.sleep(0.6)                 # the box mutes ~500 ms on a rate change
+        print(f"after '{mode}':")
+        show()
+finally:
+    usb.util.release_interface(dev, IFACE)
+    if detached:
+        try:
+            dev.attach_kernel_driver(IFACE)
+        except usb.core.USBError:
+            pass

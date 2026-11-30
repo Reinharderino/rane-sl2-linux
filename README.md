@@ -342,13 +342,72 @@ from Serato's INF files:
 | Rane SL 1 | `13e5:0001` |
 | Rane MP 4 | `13e5:0002` |
 | Rane TTM 57SL | `13e5:8003` |
-| Rane SL 3 | `1cc5:0003` |
+| Rane SL 3 | `1cc5:0003` per the INF; a real unit enumerates as **`1cc5:0001`** |
 | Rane Sixty-Eight | `1cc5:0005` |
 | Rane Sixty Two | `1cc5:000a` |
 | Rane SL 4 | `1cc5:0010` |
 | Rane Sixty One | `1cc5:0012` |
 | **Rane SL 2 (ASIO mode)** | **`1cc5:0013`** |
 | Rane SL 2 (Scratch Live mode) | `1cc5:0014` |
+
+## Rane SL3 (experimental)
+
+The SL3 (`1cc5:0001`) gets the same treatment. Its descriptors
+(`doc/lsusb-sl3.txt`) have the same layout as the SL2's, with three
+differences that the quirk accounts for:
+
+| | SL2 | SL3 |
+|---|---|---|
+| Channels each way | 4 | 6: CH1-2 AUX, CH3-4 deck 1, CH5-6 deck 2 |
+| Sample format | 24 bit in 4 byte slots, `S32_LE` | 24 bit packed in 3 bytes, `S24_3LE` |
+| Interface 3 | HID, left to `usbhid` | vendor specific, ignored by the quirk |
+
+The SL3 runs at a fixed **48000 Hz**, not the SL2's 44100. Like the SL2 it
+stalls the UAC2 clock requests (`sl3-clock-probe` gets a pipe error), so the
+rate was measured: the 1 kHz timecode tone read 919 Hz with the stream
+declared as 44100, the 44100/48000 ratio. In Mixxx, set the sample rate to
+**48000 Hz** for the SL3.
+
+### Outputs: USB audio vs analogue thru
+
+The SL3 decides per output whether it plays the computer's audio or passes
+its input straight through. It powers up with Aux on USB and **both decks on
+thru**, so the decks play the turntables, not Mixxx, until a host switches
+them. Rane's software did that; here `sl3-thru` does, using the protocol
+documented by [pepeleedj/Rane-SL3-Macos-ARM-Driver](https://github.com/pepeleedj/Rane-SL3-Macos-ARM-Driver)
+(`docs/SL3-COMMANDS.md`, control bytes 8/14/20):
+
+```bash
+sudo ./sl3-thru status   # rate, input switches, each output's source
+sudo ./sl3-thru usb      # 48 kHz, all outputs to USB audio
+sudo ./sl3-thru thru     # all outputs to analogue thru
+```
+
+`install.sh` installs it with a udev rule that runs `sl3-thru usb` on every
+plug-in (needs `python3-usb`). The SL3 also drops the decks back to thru
+when it loses bus power or is suspended, which happened on battery here, so
+the quirk disables USB autosuspend for it. `sl3-thru` only sends read
+commands and the three routing writes; it refuses the opcodes that rewrite
+the SL3's EEPROM or change its USB identity.
+
+Output channels match the inputs: 1-2 Aux, 3-4 left deck, 5-6 right deck.
+
+PipeWire claims the SL3 too (as "SL 3 Analog Surround 2.1"). To keep it off
+the device, as in "Keep PipeWire off the device" below, a rule matching the
+USB IDs avoids looking up the device name:
+
+```
+# ~/.config/wireplumber/wireplumber.conf.d/51-rane-sl3.conf
+monitor.alsa.rules = [
+  {
+    matches = [{ device.vendor.id = "0x1cc5", device.product.id = "0x0001" }]
+    actions = { update-props = { device.disabled = true } }
+  }
+]
+```
+
+In Mixxx the SL3 shows `S24_3LE`; Mixxx converts it. `sl2-signal-check` uses
+`plughw` for the SL3 for the same reason.
 
 ## Upstream submission
 

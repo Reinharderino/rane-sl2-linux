@@ -7,6 +7,8 @@ VER=1.0
 
 dkms remove -m "$PKG" -v "$VER" --all || true
 rm -rf "/usr/src/$PKG-$VER"
+rm -f /etc/udev/rules.d/90-rane-sl3.rules /usr/local/bin/sl3-thru
+udevadm control --reload || true
 depmod -a
 echo
 echo "Done. The original snd-usb-audio is active again."
