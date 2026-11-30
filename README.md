@@ -342,13 +342,35 @@ from Serato's INF files:
 | Rane SL 1 | `13e5:0001` |
 | Rane MP 4 | `13e5:0002` |
 | Rane TTM 57SL | `13e5:8003` |
-| Rane SL 3 | `1cc5:0003` |
+| Rane SL 3 | `1cc5:0003` per the INF; a real unit enumerates as **`1cc5:0001`** |
 | Rane Sixty-Eight | `1cc5:0005` |
 | Rane Sixty Two | `1cc5:000a` |
 | Rane SL 4 | `1cc5:0010` |
 | Rane Sixty One | `1cc5:0012` |
 | **Rane SL 2 (ASIO mode)** | **`1cc5:0013`** |
 | Rane SL 2 (Scratch Live mode) | `1cc5:0014` |
+
+## Rane SL3 (experimental)
+
+The SL3 (`1cc5:0001`) gets the same treatment. Its descriptors
+(`doc/lsusb-sl3.txt`) have the same layout as the SL2's, with three
+differences that the quirk accounts for:
+
+| | SL2 | SL3 |
+|---|---|---|
+| Channels each way | 4 | 6 (decks 1-2, 3-4, 5-6) |
+| Sample format | 24 bit in 4 byte slots, `S32_LE` | 24 bit packed in 3 bytes, `S24_3LE` |
+| Interface 3 | HID, left to `usbhid` | vendor specific, ignored by the quirk |
+
+**The 44100 Hz rate is provisional.** It is copied from the SL2, not
+measured on an SL3. Before installing, run `sudo ./sl3-clock-probe` (needs
+`pyusb`): if the SL3 answers the clock requests the SL2 stalls, the quirk can
+declare its real rates. After installing, `./sl2-signal-check` measures the
+rate from the timecode tone: 1000 Hz means 44100 is right, about 919 Hz means
+the hardware runs at 48000.
+
+In Mixxx the SL3 shows `S24_3LE`; Mixxx converts it. `sl2-signal-check` uses
+`plughw` for the SL3 for the same reason.
 
 ## Upstream submission
 

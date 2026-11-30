@@ -21,7 +21,9 @@ import tempfile
 import wave
 
 RATE = 44100
-CHANNELS = 4
+CHANNELS = 4                # SL2; set to 6 for the SL3 in main()
+PCM = "hw"                  # SL3 is S24_3LE, so it goes through plughw to S32_LE
+MODEL = "SL2"
 SERATO_TONE = 1000.0        # Serato CV02 reference tone
 FULL = 2 ** 31
 
@@ -37,16 +39,16 @@ def die(msg):
 
 
 def find_card():
-    """Return the SL2's ALSA card index."""
+    """Return (card index, model) of the first Rane SL2/SL3."""
     try:
         text = open("/proc/asound/cards", encoding="utf-8").read()
     except OSError:
         die("could not read /proc/asound/cards")
     for line in text.splitlines():
         m = re.match(r"\s*(\d+)\s+\[", line)
-        if m and re.search(r"rane|SL ?2", line, re.I):
-            return int(m.group(1))
-    die("Rane SL2 not found among the sound cards.\n"
+        if m and re.search(r"rane|SL ?[23]", line, re.I):
+            return int(m.group(1)), ("SL3" if re.search(r"SL ?3", line, re.I) else "SL2")
+    die("Rane SL2/SL3 not found among the sound cards.\n"
         "  Connect it BEFORE turning on the machine (see README) and check with: cat /proc/asound/cards")
 
 
@@ -65,7 +67,7 @@ def busy(card):
 def capture(card, seconds):
     """Record the 4 inputs. Playback must run in parallel: the SL2's ADC
     only delivers data while the output stream is active."""
-    dev = f"hw:{card},0"
+    dev = f"{PCM}:{card},0"
     tmp = tempfile.mkdtemp(prefix="sl2check-")
     wav, sil = os.path.join(tmp, "in.wav"), os.path.join(tmp, "sil.raw")
     with open(sil, "wb") as f:
@@ -132,17 +134,24 @@ def fmt(x):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Rane SL2 timecode diagnostics")
+    ap = argparse.ArgumentParser(description="Rane SL2/SL3 timecode diagnostics")
     ap.add_argument("-d", "--seconds", type=int, default=3, help="seconds to record (default 3)")
     ap.add_argument("-c", "--card", type=int, help="ALSA card index (default: autodetect)")
+    ap.add_argument("--sl3", action="store_true", help="with --card: the card is an SL3")
     args = ap.parse_args()
 
     for t in ("arecord", "aplay"):
         if not shutil.which(t):
             die(f"'{t}' is missing. Install alsa-utils.")
 
-    card = args.card if args.card is not None else find_card()
-    print(f"{BOLD}Rane SL2 on card {card}{OFF}")
+    global CHANNELS, PCM, MODEL
+    if args.card is not None:
+        card, MODEL = args.card, ("SL3" if args.sl3 else "SL2")
+    else:
+        card, MODEL = find_card()
+    if MODEL == "SL3":
+        CHANNELS, PCM = 6, "plughw"
+    print(f"{BOLD}Rane {MODEL} on card {card}{OFF}")
     if busy(card):
         die("the device is in use. Close Mixxx (or any other audio program) and try again.")
 
@@ -192,6 +201,8 @@ def main():
         if abs(off) > 3:
             problems.append(
                 f"The tone is {off:+.1f}% off from 1000 Hz.\n"
+                f"     About -8.1% means the hardware runs at 48000 while the driver declares\n"
+                f"     44100 (on an SL3: the provisional rate in the quirk is wrong, report it).\n"
                 f"     A deviation close to +8.8% means the driver declares 48000 Hz\n"
                 f"     while the hardware runs at 44100: the module with the quirk is not\n"
                 f"     active. Check 'dkms status' and reload snd_usb_audio.")

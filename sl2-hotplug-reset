@@ -9,14 +9,14 @@
 # The port is taken from dmesg; if needed, pass it by hand (e.g. 1-6).
 set -euo pipefail
 
-VID_PID="1cc5:0013"
+VID_PID="1cc5:00(13|01)"   # SL2, SL3
 PORT="${1-}"
 
 die() { echo "error: $*" >&2; exit 1; }
 
 [[ $EUID -eq 0 ]] || die "run it as root (sudo ./sl2-hotplug-reset)"
 
-if lsusb | grep -qi "$VID_PID"; then
+if lsusb | grep -Eqi "$VID_PID"; then
     echo "The SL2 is already enumerated, nothing to do."
     exit 0
 fi
@@ -60,10 +60,10 @@ echo 0 > "$P/disable"
 # Enumeration isn't instant: give it a few seconds before the verdict.
 for _ in $(seq 10); do
     sleep 0.5
-    if lsusb | grep -qi "$VID_PID"; then
+    if lsusb | grep -Eqi "$VID_PID"; then
         echo
         echo "Done, the SL2 enumerated:"
-        lsusb | grep -i "$VID_PID"
+        lsusb | grep -Ei "$VID_PID"
         exit 0
     fi
 done

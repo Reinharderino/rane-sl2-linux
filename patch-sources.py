@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Insert the Rane SL2 quirk into a copy of the kernel's sound/usb sources.
+"""Insert the Rane SL2 and SL3 quirks into a copy of the kernel's sound/usb sources.
 
 Uses anchored insertion instead of a context diff so the same patch keeps
 working across kernel versions, where line numbers and neighbouring entries
@@ -8,9 +8,9 @@ move around. Both edits are pure insertions: nothing existing is modified.
 import sys
 import pathlib
 
-VID_PID = "0x1cc5, 0x0013"
+SL2_ID = "0x1cc5, 0x0013"
 
-QUIRK_ENTRY = '''/*
+SL2_QUIRK = '''/*
  * Rane SL2 (Serato DVS interface).
  *
  * The class-specific descriptors are valid UAC2 and bInterfaceProtocol is
@@ -82,10 +82,88 @@ QUIRK_ENTRY = '''/*
 },
 '''.replace('\\t', '\t')
 
-FLAG_ENTRY = (
+SL2_FLAG = (
     "\tDEVICE_FLG(0x1cc5, 0x0013, /* Rane SL2 */\n"
     "\t\t   QUIRK_FLAG_FIXED_RATE),\n"
 )
+
+SL3_ID = "0x1cc5, 0x0001"
+
+# Same UAC2-behind-vendor-class layout as the SL2, read from the SL3's own
+# descriptors (doc/lsusb-sl3.txt). Differences: 6 channels (3 stereo decks),
+# 24 bits packed in 3 byte subslots (S24_3LE), and interface 3 is vendor
+# class rather than HID, so it is matched too and must be ignored explicitly.
+# The 44.1 kHz rate is PROVISIONAL: assumed from the SL2, not yet measured.
+SL3_QUIRK = '''/*
+ * Rane SL3 (Serato DVS interface).
+ *
+ * Same structure as the SL2: valid UAC2 class descriptors behind vendor
+ * specific interface classes and no interface association descriptor.
+ * Six channels each way (three stereo decks), 24 bits in 3 byte subslots.
+ *
+ * Interface 3 (control) is also vendor specific, so it matches this entry
+ * and is ignored here instead of being left to usbhid.
+ */
+{
+\tUSB_DEVICE_VENDOR_SPEC(0x1cc5, 0x0001),
+\tQUIRK_DRIVER_INFO {
+\t\tQUIRK_DATA_COMPOSITE {
+\t\t\t{ QUIRK_DATA_STANDARD_MIXER(0) },
+\t\t\t{
+\t\t\t\tQUIRK_DATA_AUDIOFORMAT(1) {
+\t\t\t\t\t.formats = SNDRV_PCM_FMTBIT_S24_3LE,
+\t\t\t\t\t.channels = 6,
+\t\t\t\t\t.fmt_bits = 24,
+\t\t\t\t\t.iface = 1,
+\t\t\t\t\t.altsetting = 1,
+\t\t\t\t\t.altset_idx = 1,
+\t\t\t\t\t.endpoint = 0x06,
+\t\t\t\t\t.ep_attr = USB_ENDPOINT_XFER_ISOC |
+\t\t\t\t\t\t   USB_ENDPOINT_SYNC_ASYNC,
+\t\t\t\t\t.clock = 5,
+\t\t\t\t\t.rates = SNDRV_PCM_RATE_44100,
+\t\t\t\t\t.rate_min = 44100,
+\t\t\t\t\t.rate_max = 44100,
+\t\t\t\t\t.nr_rates = 1,
+\t\t\t\t\t.rate_table = (unsigned int[]) { 44100 },
+\t\t\t\t},
+\t\t\t},
+\t\t\t{
+\t\t\t\tQUIRK_DATA_AUDIOFORMAT(2) {
+\t\t\t\t\t.formats = SNDRV_PCM_FMTBIT_S24_3LE,
+\t\t\t\t\t.channels = 6,
+\t\t\t\t\t.fmt_bits = 24,
+\t\t\t\t\t.iface = 2,
+\t\t\t\t\t.altsetting = 1,
+\t\t\t\t\t.altset_idx = 1,
+\t\t\t\t\t.endpoint = 0x82,
+\t\t\t\t\t.ep_attr = USB_ENDPOINT_XFER_ISOC |
+\t\t\t\t\t\t   USB_ENDPOINT_SYNC_ASYNC |
+\t\t\t\t\t\t   USB_ENDPOINT_USAGE_IMPLICIT_FB,
+\t\t\t\t\t.clock = 5,
+\t\t\t\t\t.rates = SNDRV_PCM_RATE_44100,
+\t\t\t\t\t.rate_min = 44100,
+\t\t\t\t\t.rate_max = 44100,
+\t\t\t\t\t.nr_rates = 1,
+\t\t\t\t\t.rate_table = (unsigned int[]) { 44100 },
+\t\t\t\t},
+\t\t\t},
+\t\t\t{ QUIRK_DATA_IGNORE(3) },
+\t\t\tQUIRK_COMPOSITE_END
+\t\t}
+\t}
+},
+'''.replace('\\t', '\t')
+
+SL3_FLAG = (
+    "\tDEVICE_FLG(0x1cc5, 0x0001, /* Rane SL3 */\n"
+    "\t\t   QUIRK_FLAG_FIXED_RATE),\n"
+)
+
+DEVICES = [
+    ("SL2", SL2_ID, SL2_QUIRK, SL2_FLAG),
+    ("SL3", SL3_ID, SL3_QUIRK, SL3_FLAG),
+]
 
 
 def fail(msg):
@@ -93,9 +171,9 @@ def fail(msg):
     sys.exit(1)
 
 
-def insert_before(path, anchor, block, what):
+def insert_before(path, anchor, block, what, vid_pid):
     text = path.read_text(encoding="utf-8")
-    if VID_PID in text:
+    if vid_pid in text:
         print(f"  {path.name}: already contains the entry, unchanged")
         return
     lines = text.split("\n")
@@ -110,9 +188,9 @@ def insert_before(path, anchor, block, what):
     print(f"  {path.name}: {what} inserted")
 
 
-def insert_after(path, anchor, block, what):
+def insert_after(path, anchor, block, what, vid_pid):
     text = path.read_text(encoding="utf-8")
-    if VID_PID in text:
+    if vid_pid in text:
         print(f"  {path.name}: already contains the entry, unchanged")
         return
     idx = text.find(anchor)
@@ -135,14 +213,14 @@ def main():
         if not f.is_file():
             fail(f"missing {f}")
 
-    # The #undef closes the table; it has been there for many versions.
-    insert_before(qt, "#undef USB_DEVICE_VENDOR_SPEC", QUIRK_ENTRY,
-                  "quirk entry")
-    # The flags table is walked linearly and returns on the first match,
-    # so inserting at the top is safe and doesn't depend on vendor ordering.
-    insert_after(qc, "static const struct usb_audio_quirk_flags_table quirk_flags_table[] = {",
-                 FLAG_ENTRY, "QUIRK_FLAG_FIXED_RATE")
-
+    for name, vid_pid, quirk, flag in DEVICES:
+        # The #undef closes the table; it has been there for many versions.
+        insert_before(qt, "#undef USB_DEVICE_VENDOR_SPEC", quirk,
+                      f"{name} quirk entry", vid_pid)
+        # The flags table is walked linearly and returns on the first match,
+        # so inserting at the top is safe and doesn't depend on vendor ordering.
+        insert_after(qc, "static const struct usb_audio_quirk_flags_table quirk_flags_table[] = {",
+                     flag, f"{name} QUIRK_FLAG_FIXED_RATE", vid_pid)
 
 if __name__ == "__main__":
     main()
