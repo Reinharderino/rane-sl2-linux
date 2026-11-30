@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Switch the Rane SL3's decks between analogue thru and USB audio.
+
+Protocol from the Rane SL2 reverse-engineering in
+https://github.com/pepeleedj/Rane-SL2-Macos-ARM-Driver (docs/SL2-COMMANDS.md):
+64-byte reports on interface 3, EP 0x01 OUT / 0x81 IN,
+[0] opcode, [1..4] tag, [5..] arguments.
+
+  0x36 [5]=1                 enable unsolicited 0x40 state reports
+  0x41 [5]=len [6..] MIDI    note 0x5C/0x5D: Note On = thru, Note Off = USB audio
+  0x41 SysEx F0 17 04 F7     state dump (thru notes, LINE/PHONO switch)
+
+Only the opcodes in SAFE are ever sent. Opcodes 0x02/0x16/0x17 write the
+boot EEPROM on the SL2 and 0x1a changes the USB identity; this script
+refuses them.
+
+Usage: sudo ./sl3-thru [status | usb | thru]
+Needs python3-usb. The setting lasts until the SL3 is power-cycled.
+"""
+import sys
+import time
+
+import usb.core
+import usb.util
+
+VID, PID, IFACE = 0x1cc5, 0x0001, 3
+EP_OUT, EP_IN = 0x01, 0x81
+SAFE = {0x00, 0x01, 0x0a, 0x36, 0x41}
+THRU_NOTES = {0x5C: "deck 1", 0x5D: "deck 2", 0x5E: "note 0x5E", 0x5F: "note 0x5F"}
+
+mode = sys.argv[1] if len(sys.argv) > 1 else "status"
+if mode not in ("status", "usb", "thru"):
+    sys.exit(__doc__)
+
+dev = usb.core.find(idVendor=VID, idProduct=PID)
+if dev is None:
+    sys.exit("SL3 (1cc5:0001) not found")
+detached = False
+if dev.is_kernel_driver_active(IFACE):
+    dev.detach_kernel_driver(IFACE)
+    detached = True
+usb.util.claim_interface(dev, IFACE)
+
+tag = int(time.time()) & 0xFFFFFFFF
+
+
+def send(op, args=b""):
+    global tag
+    assert op in SAFE, f"refusing opcode 0x{op:02x}"
+    tag = (tag + 1) & 0xFFFFFFFF
+    pkt = bytes([op]) + tag.to_bytes(4, "big") + bytes(args)
+    dev.write(EP_OUT, pkt.ljust(64, b"\0"), timeout=1000)
+
+
+def drain(seconds):
+    """Return all reports that arrive within `seconds`."""
+    out, end = [], time.time() + seconds
+    while time.time() < end:
+        try:
+            out.append(bytes(dev.read(EP_IN, 64, timeout=100)))
+        except usb.core.USBTimeoutError:
+            pass
+    return out
+
+
+def hidi(msg):
+    send(0x41, bytes([len(msg)]) + bytes(msg))
+
+
+def state():
+    """Ask for a state dump; return {note: on} from the 0x40 reports."""
+    drain(0.2)
+    hidi([0xF0, 0x17, 0x04, 0xF7])
+    notes = {}
+    for r in drain(0.8):
+        if r[0] == 0x40:
+            n = r[5]
+            msgs = r[6:6 + n]
+            for i in range(0, len(msgs) - 2, 3):
+                st, note = msgs[i], msgs[i + 1]
+                if st & 0xF0 in (0x80, 0x90):
+                    notes[note] = st & 0xF0 == 0x90
+        elif r[0] == 0xFF:
+            print("  device rejected a command (0xFF)")
+    return notes
+
+
+def show(notes):
+    if not notes:
+        print("  no state reports (this firmware may not support the dump)")
+    for note in sorted(notes):
+        on = notes[note]
+        if note in THRU_NOTES:
+            print(f"  {THRU_NOTES[note]:9}: {'ANALOGUE THRU' if on else 'USB AUDIO'}")
+        elif note == 0x61:
+            print(f"  input    : {'PHONO' if on else 'LINE'}")
+        else:
+            print(f"  note 0x{note:02x}: {'on' if on else 'off'}")
+
+
+try:
+    send(0x01)
+    for r in drain(0.3):
+        if r[0] == 0x01:
+            print(f"firmware {r[5]}.{r[6]:02x}, build {r[7:11].hex()}")
+    send(0x36, [1])
+    drain(0.2)
+
+    before = state()
+    print("state:")
+    show(before)
+
+    if mode != "status":
+        targets = [n for n in before if n in THRU_NOTES] or [0x5C, 0x5D]
+        status = 0x90 if mode == "thru" else 0x80
+        for note in targets:
+            hidi([status, note, 0x00])
+        drain(0.3)
+        print(f"after '{mode}':")
+        show(state())
+finally:
+    usb.util.release_interface(dev, IFACE)
+    if detached:
+        try:
+            dev.attach_kernel_driver(IFACE)
+        except usb.core.USBError:
+            pass
