@@ -368,6 +368,30 @@ rate was measured: the 1 kHz timecode tone read 919 Hz with the stream
 declared as 44100, the 44100/48000 ratio. In Mixxx, set the sample rate to
 **48000 Hz** for the SL3.
 
+### Outputs: USB audio vs analogue thru
+
+The SL3 decides per output whether it plays the computer's audio or passes
+its input straight through. It powers up with Aux on USB and **both decks on
+thru**, so the decks play the turntables, not Mixxx, until a host switches
+them. Rane's software did that; here `sl3-thru` does, using the protocol
+documented by [pepeleedj/Rane-SL3-Macos-ARM-Driver](https://github.com/pepeleedj/Rane-SL3-Macos-ARM-Driver)
+(`docs/SL3-COMMANDS.md`, control bytes 8/14/20):
+
+```bash
+sudo ./sl3-thru status   # rate, input switches, each output's source
+sudo ./sl3-thru usb      # 48 kHz, all outputs to USB audio
+sudo ./sl3-thru thru     # all outputs to analogue thru
+```
+
+`install.sh` installs it with a udev rule that runs `sl3-thru usb` on every
+plug-in (needs `python3-usb`). The SL3 also drops the decks back to thru
+when it loses bus power or is suspended, which happened on battery here, so
+the quirk disables USB autosuspend for it. `sl3-thru` only sends read
+commands and the three routing writes; it refuses the opcodes that rewrite
+the SL3's EEPROM or change its USB identity.
+
+Output channels match the inputs: 1-2 Aux, 3-4 left deck, 5-6 right deck.
+
 In Mixxx the SL3 shows `S24_3LE`; Mixxx converts it. `sl2-signal-check` uses
 `plughw` for the SL3 for the same reason.
 
