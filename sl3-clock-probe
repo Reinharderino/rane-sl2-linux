@@ -6,8 +6,8 @@ control of clock source 5 (from doc/lsusb-sl3.txt). The SL2 stalls both;
 if the SL3 answers, the quirk can declare real rates instead of a
 provisional fixed 44100.
 
-Run as root BEFORE installing the quirk module: once snd-usb-audio owns
-interface 0, the kernel refuses these requests from user space.
+Run as root. If a kernel driver owns interface 0, it is detached for the
+probe and reattached afterwards.
 Needs pyusb (pip install pyusb).
 """
 import struct
@@ -24,6 +24,18 @@ IN_CLASS_IFACE = 0xA1
 dev = usb.core.find(idVendor=VID, idProduct=PID)
 if dev is None:
     sys.exit("SL3 (1cc5:0001) not found. Check with: lsusb | grep 1cc5")
+
+# Something (snd-usb-audio with the quirk, or another driver) may own the
+# control interface; usbfs then answers EBUSY. Detach it for the probe and
+# give it back afterwards.
+detached = False
+try:
+    if dev.is_kernel_driver_active(CTRL_IFACE):
+        dev.detach_kernel_driver(CTRL_IFACE)
+        detached = True
+        print(f"detached kernel driver from interface {CTRL_IFACE}")
+except (usb.core.USBError, NotImplementedError) as e:
+    print(f"could not detach kernel driver: {e}")
 
 w_value = SAM_FREQ_CONTROL << 8
 w_index = (CLOCK_ID << 8) | CTRL_IFACE
@@ -52,5 +64,11 @@ if rng and len(rng) >= 2:
             break
         lo, hi, step = struct.unpack_from("<III", rng, off)
         print(f"  range {i}: {lo}-{hi} Hz, step {step}")
+
+if detached:
+    try:
+        dev.attach_kernel_driver(CTRL_IFACE)
+    except usb.core.USBError as e:
+        print(f"could not reattach driver ({e}); unplug and replug the SL3")
 
 print("\nPaste this whole output back so the quirk's rate can be set.")
