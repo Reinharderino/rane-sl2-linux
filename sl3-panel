@@ -1,0 +1,168 @@
+#!/usr/bin/python3
+"""Rane SL3 control panel: per-output USB audio / analogue thru, live status.
+
+Talks to the rane-sl3d service over /run/rane-sl3.sock; needs no root.
+Needs GTK 4 for Python (Ubuntu: python3-gi gir1.2-gtk-4.0, installed on
+the desktop by default).
+"""
+import json
+import socket
+import sys
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+from gi.repository import GLib, Gtk  # noqa: E402
+
+SOCK = "/run/rane-sl3.sock"
+OUTPUTS = ("aux", "left", "right")
+LABEL = {"aux": "Aux  ·  CH 1-2", "left": "Left deck  ·  CH 3-4", "right": "Right deck  ·  CH 5-6"}
+MODES = ("auto", "usb", "thru")
+MODE_TEXT = ("Auto (USB while an app plays)", "USB audio", "Analogue thru")
+
+CSS = b"""
+.badge { padding: 2px 10px; border-radius: 9px; font-weight: bold; font-size: 0.85em; }
+.usb  { background: #2b6cb0; color: white; }
+.thru { background: #4a5568; color: white; }
+.overload { background: #c53030; color: white; }
+.dim { opacity: 0.6; }
+"""
+
+
+def ask(req):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(2)
+    s.connect(SOCK)
+    with s:
+        f = s.makefile("rw")
+        f.write(json.dumps(req) + "\n")
+        f.flush()
+        return json.loads(f.readline())
+
+
+class Panel(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="Rane SL3")
+        self.set_default_size(460, -1)
+        self.updating = False
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        for m in ("top", "bottom", "start", "end"):
+            getattr(box, f"set_margin_{m}")(18)
+        self.set_child(box)
+
+        self.headline = Gtk.Label(xalign=0)
+        self.headline.add_css_class("title-3")
+        self.detail = Gtk.Label(xalign=0, wrap=True)
+        self.detail.add_css_class("dim")
+        box.append(self.headline)
+        box.append(self.detail)
+
+        grid = Gtk.Grid(column_spacing=12, row_spacing=10)
+        box.append(grid)
+        self.badges, self.drops, self.inputs = {}, {}, {}
+        for row, o in enumerate(OUTPUTS):
+            name = Gtk.Label(label=LABEL[o], xalign=0, hexpand=True)
+            inp = Gtk.Label(xalign=0)
+            inp.add_css_class("dim")
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            col.append(name)
+            col.append(inp)
+            badge = Gtk.Label()
+            badge.add_css_class("badge")
+            drop = Gtk.DropDown.new_from_strings(MODE_TEXT)
+            drop.connect("notify::selected", self.on_mode, o)
+            grid.attach(col, 0, row, 1, 1)
+            grid.attach(badge, 1, row, 1, 1)
+            grid.attach(drop, 2, row, 1, 1)
+            self.badges[o], self.drops[o], self.inputs[o] = badge, drop, inp
+
+        self.overload = Gtk.Label(xalign=0, halign=Gtk.Align.START)
+        self.overload.add_css_class("badge")
+        self.overload.add_css_class("overload")
+        self.overload.set_visible(False)
+        box.append(self.overload)
+
+        note = Gtk.Label(xalign=0, wrap=True, label=(
+            "Sample rate follows the app: choose 44100 or 48000 Hz in Mixxx's "
+            "Sound Hardware preferences. Auto puts a deck back on analogue thru "
+            "within a fraction of a second if the app closes or crashes."))
+        note.add_css_class("dim")
+        box.append(note)
+
+        self.refresh()
+        GLib.timeout_add(500, self.refresh)
+
+    def on_mode(self, drop, _pspec, output):
+        if self.updating:
+            return
+        try:
+            ask({"cmd": "set", "output": output, "mode": MODES[drop.get_selected()]})
+        except OSError:
+            pass
+        self.refresh()
+
+    def set_enabled(self, on):
+        for d in self.drops.values():
+            d.set_sensitive(on)
+
+    def refresh(self):
+        try:
+            r = ask({"cmd": "get"})
+        except OSError:
+            self.headline.set_label("Service not running")
+            self.detail.set_label("Start it with: sudo systemctl start rane-sl3d")
+            self.set_enabled(False)
+            return True
+        self.updating = True
+        for o in OUTPUTS:
+            self.drops[o].set_selected(MODES.index(r["modes"][o]))
+        self.updating = False
+
+        box = r.get("box")
+        if not r["connected"] or not box:
+            self.headline.set_label("SL3 not connected" if not r["connected"] else "SL3 connecting…")
+            self.detail.set_label(r.get("error") or "")
+            for o in OUTPUTS:
+                self.badges[o].set_label("—")
+                self.inputs[o].set_label("")
+            self.set_enabled(r["connected"])
+            self.overload.set_visible(False)
+            return True
+
+        self.set_enabled(True)
+        playing = f"Playing at {r['stream_rate']} Hz" if r["playing"] else "Idle"
+        self.headline.set_label(f"SL3  ·  {playing}")
+        hs = "" if box["high_speed"] else "  ·  NOT on a high-speed USB port"
+        err = f"  ·  {r['error']}" if r.get("error") else ""
+        self.detail.set_label(f"Firmware {box['firmware']}  ·  hardware at {box['rate']} Hz{hs}{err}")
+        for o in OUTPUTS:
+            usb = box["routing"][o] == "usb"
+            b = self.badges[o]
+            b.set_label("USB" if usb else "THRU")
+            b.remove_css_class("thru" if usb else "usb")
+            b.add_css_class("usb" if usb else "thru")
+            self.inputs[o].set_label(f"Input: {box['inputs'][o]}")
+        ov = [f"in {i + 1}" for i, x in enumerate(box["overload"]) if x]
+        self.overload.set_visible(bool(ov))
+        self.overload.set_label("Clipping: " + ", ".join(ov))
+        return True
+
+
+def main():
+    app = Gtk.Application(application_id="org.rane.sl3panel")
+
+    def activate(a):
+        css = Gtk.CssProvider()
+        css.load_from_data(CSS)
+        from gi.repository import Gdk
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        Panel(a).present()
+
+    app.connect("activate", activate)
+    return app.run(sys.argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

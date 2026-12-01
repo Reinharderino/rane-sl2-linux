@@ -101,9 +101,12 @@ SL3_QUIRK = '''/*
  * specific interface classes and no interface association descriptor.
  * Six channels each way (three stereo decks), 24 bits in 3 byte subslots.
  *
- * Like the SL2 it stalls UAC2_CS_RANGE and UAC2_CS_CUR for the clock, but it
- * runs at a fixed 48 kHz: the 1 kHz Serato timecode reference reads back at
- * 919 Hz when the stream is declared as 44.1 kHz (ratio 44100/48000).
+ * Like the SL2 it stalls the UAC2 clock requests, but its firmware takes the
+ * UAC1 endpoint sampling-frequency control (SET_CUR/GET_CUR on EP 0x06 or
+ * 0x82, 44100 or 48000), so snd_usb_init_sample_rate() is pointed at the v1
+ * path for this device and both rates are offered. It powers up at 48 kHz
+ * (firmware 2.50): the 1 kHz Serato timecode reference read 919 Hz with the
+ * stream declared as 44.1 kHz and no rate request sent.
  *
  * Only interface 0 is matched; the composite claims 1 and 2 from it.
  * Interface 3 (a vendor-class HID pipe that selects USB audio or analogue
@@ -137,11 +140,13 @@ SL3_QUIRK = '''/*
 \t\t\t\t\t.ep_attr = USB_ENDPOINT_XFER_ISOC |
 \t\t\t\t\t\t   USB_ENDPOINT_SYNC_ASYNC,
 \t\t\t\t\t.clock = 5,
-\t\t\t\t\t.rates = SNDRV_PCM_RATE_48000,
-\t\t\t\t\t.rate_min = 48000,
+\t\t\t\t\t.attributes = UAC_EP_CS_ATTR_SAMPLE_RATE,
+\t\t\t\t\t.rates = SNDRV_PCM_RATE_44100 |
+\t\t\t\t\t\t SNDRV_PCM_RATE_48000,
+\t\t\t\t\t.rate_min = 44100,
 \t\t\t\t\t.rate_max = 48000,
-\t\t\t\t\t.nr_rates = 1,
-\t\t\t\t\t.rate_table = (unsigned int[]) { 48000 },
+\t\t\t\t\t.nr_rates = 2,
+\t\t\t\t\t.rate_table = (unsigned int[]) { 44100, 48000 },
 \t\t\t\t},
 \t\t\t},
 \t\t\t{
@@ -157,11 +162,13 @@ SL3_QUIRK = '''/*
 \t\t\t\t\t\t   USB_ENDPOINT_SYNC_ASYNC |
 \t\t\t\t\t\t   USB_ENDPOINT_USAGE_IMPLICIT_FB,
 \t\t\t\t\t.clock = 5,
-\t\t\t\t\t.rates = SNDRV_PCM_RATE_48000,
-\t\t\t\t\t.rate_min = 48000,
+\t\t\t\t\t.attributes = UAC_EP_CS_ATTR_SAMPLE_RATE,
+\t\t\t\t\t.rates = SNDRV_PCM_RATE_44100 |
+\t\t\t\t\t\t SNDRV_PCM_RATE_48000,
+\t\t\t\t\t.rate_min = 44100,
 \t\t\t\t\t.rate_max = 48000,
-\t\t\t\t\t.nr_rates = 1,
-\t\t\t\t\t.rate_table = (unsigned int[]) { 48000 },
+\t\t\t\t\t.nr_rates = 2,
+\t\t\t\t\t.rate_table = (unsigned int[]) { 44100, 48000 },
 \t\t\t\t},
 \t\t\t},
 \t\t\tQUIRK_COMPOSITE_END
@@ -172,8 +179,18 @@ SL3_QUIRK = '''/*
 
 SL3_FLAG = (
     "\tDEVICE_FLG(0x1cc5, 0x0001, /* Rane SL3 */\n"
-    "\t\t   QUIRK_FLAG_FIXED_RATE | QUIRK_FLAG_GENERIC_IMPLICIT_FB |\n"
-    "\t\t   QUIRK_FLAG_DISABLE_AUTOSUSPEND),\n"
+    "\t\t   QUIRK_FLAG_GENERIC_IMPLICIT_FB | QUIRK_FLAG_DISABLE_AUTOSUSPEND),\n"
+)
+
+# clock.c: the SL3 takes the rate through the UAC1 endpoint control
+CLOCK_ANCHOR = "\t\t      fmt->iface, fmt->altsetting, rate, fmt->clock);"
+CLOCK_ENTRY = (
+    "\n"
+    "\t/* Rane SL3: UAC2-shaped descriptors, but the clock requests stall and\n"
+    "\t * the rate is set with the UAC1 endpoint control.\n"
+    "\t */\n"
+    "\tif (chip->usb_id == USB_ID(0x1cc5, 0x0001))\n"
+    "\t\treturn set_sample_rate_v1(chip, fmt, rate);\n"
 )
 
 DEVICES = [
@@ -224,8 +241,8 @@ def main():
         print(f"usage: {sys.argv[0]} <sound-usb-directory>", file=sys.stderr)
         sys.exit(2)
     d = pathlib.Path(sys.argv[1])
-    qt, qc = d / "quirks-table.h", d / "quirks.c"
-    for f in (qt, qc):
+    qt, qc, ck = d / "quirks-table.h", d / "quirks.c", d / "clock.c"
+    for f in (qt, qc, ck):
         if not f.is_file():
             fail(f"missing {f}")
 
@@ -238,7 +255,8 @@ def main():
         # The flags table is walked linearly and returns on the first match,
         # so inserting at the top is safe and doesn't depend on vendor ordering.
         insert_after(qc, "static const struct usb_audio_quirk_flags_table quirk_flags_table[] = {",
-                     flag, f"{name} QUIRK_FLAG_FIXED_RATE", vid_pid)
+                     flag, f"{name} quirk flags", vid_pid)
+    insert_after(ck, CLOCK_ANCHOR, CLOCK_ENTRY, "SL3 sample-rate hook", "Rane SL3")
 
 if __name__ == "__main__":
     main()

@@ -1,0 +1,211 @@
+#!/usr/bin/python3
+"""Rane SL3 output-routing service.
+
+Each SL3 output (Aux, Left deck, Right deck) has a mode:
+  auto  USB audio while something has the SL3's playback device open,
+        analogue thru as soon as it closes (Mixxx quits or crashes)
+  usb   always USB audio
+  thru  always analogue thru
+
+It polls /proc/asound for the SL3's playback state every 0.2 s, applies
+routing changes at once, and re-checks the box every 5 s, which also
+catches the SL3 resetting its decks to thru after a suspend, a resume or a
+replug. Modes persist in /etc/rane-sl3.json.
+
+Clients (sl3-thru, sl3-panel) talk to it over /run/rane-sl3.sock with one
+JSON object per line:
+  {"cmd": "get"}                              -> state
+  {"cmd": "set", "output": "left", "mode": "usb"}
+  {"cmd": "set", "output": "all", "mode": "auto"}
+"""
+import glob
+import json
+import os
+import re
+import socket
+import sys
+import threading
+import time
+
+sys.path.insert(0, "/usr/local/lib/rane-sl3")
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from sl3lib import OUTPUTS, SL3, SL3Error  # noqa: E402
+
+CONF = "/etc/rane-sl3.json"
+SOCK = "/run/rane-sl3.sock"
+MODES = ("auto", "usb", "thru")
+POLL, VERIFY = 0.2, 5.0
+
+lock = threading.Lock()
+modes = {o: "auto" for o in OUTPUTS}
+status = {"connected": False, "playing": False, "stream_rate": None, "box": None, "error": None}
+applied = {}            # output -> "usb"/"thru" last written
+wake = threading.Event()
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def load():
+    try:
+        with open(CONF) as f:
+            saved = json.load(f)
+        for o in OUTPUTS:
+            if saved.get(o) in MODES:
+                modes[o] = saved[o]
+    except (OSError, ValueError):
+        pass
+
+
+def save():
+    tmp = CONF + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(modes, f, indent=1)
+    os.replace(tmp, CONF)
+
+
+def find_card():
+    try:
+        with open("/proc/asound/cards") as f:
+            for line in f:
+                m = re.match(r"\s*(\d+)\s+\[.*\]:.*SL 3", line)
+                if m:
+                    return int(m.group(1))
+    except OSError:
+        pass
+    return None
+
+
+def playback_state(card):
+    """(open?, rate) of the SL3's playback substream."""
+    for st in glob.glob(f"/proc/asound/card{card}/pcm0p/sub*/status"):
+        try:
+            with open(st) as f:
+                if f.readline().strip() == "closed":
+                    continue
+            rate = None
+            with open(st.replace("status", "hw_params")) as f:
+                for line in f:
+                    if line.startswith("rate:"):
+                        rate = int(line.split()[1])
+            return True, rate
+        except (OSError, ValueError):
+            continue
+    return False, None
+
+
+def desired(playing):
+    return {o: (("usb" if playing else "thru") if modes[o] == "auto" else modes[o]) for o in OUTPUTS}
+
+
+def apply(want, read_back):
+    """Write routing that differs from what was last applied; optionally re-read the box."""
+    global applied
+    with SL3() as box:
+        if read_back:
+            st = box.state()
+            applied = dict(st["routing"])
+            with lock:
+                status["box"] = st
+        for o in OUTPUTS:
+            if applied.get(o) != want[o]:
+                box.set_route(o, want[o])
+                log(f"{o}: {want[o]}")
+                applied[o] = want[o]
+        if read_back:
+            st = box.state()
+            with lock:
+                status["box"] = st
+
+
+def worker():
+    global applied
+    last_verify = 0.0
+    while True:
+        card = find_card()
+        if card is None:
+            if status["connected"]:
+                log("SL3 disconnected")
+            with lock:
+                status.update(connected=False, playing=False, stream_rate=None, box=None)
+            applied = {}
+            wake.wait(1.0)
+            wake.clear()
+            continue
+        playing, rate = playback_state(card)
+        with lock:
+            if not status["connected"]:
+                log(f"SL3 on card {card}")
+                last_verify = 0.0
+            status.update(connected=True, playing=playing, stream_rate=rate)
+            want = desired(playing)
+        now = time.time()
+        verify = now - last_verify >= VERIFY
+        if verify or want != applied:
+            try:
+                apply(want, verify)
+                if verify:
+                    last_verify = now
+                with lock:
+                    status["error"] = None
+            except SL3Error as e:
+                with lock:
+                    status["error"] = str(e)
+                applied = {}
+                last_verify = 0.0
+                time.sleep(1.0)
+        wake.wait(POLL)
+        wake.clear()
+
+
+def handle(req):
+    if req.get("cmd") == "get":
+        with lock:
+            return {"ok": True, "modes": dict(modes), **status}
+    if req.get("cmd") == "set":
+        out, mode = req.get("output"), req.get("mode")
+        targets = OUTPUTS if out == "all" else (out,)
+        if mode not in MODES or any(t not in OUTPUTS for t in targets):
+            return {"ok": False, "error": "bad output or mode"}
+        with lock:
+            for t in targets:
+                modes[t] = mode
+            save()
+        wake.set()
+        return {"ok": True}
+    return {"ok": False, "error": "unknown command"}
+
+
+def server():
+    try:
+        os.unlink(SOCK)
+    except FileNotFoundError:
+        pass
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.bind(SOCK)
+    os.chmod(SOCK, 0o666)
+    s.listen(4)
+    while True:
+        conn, _ = s.accept()
+        with conn:
+            try:
+                f = conn.makefile("rw")
+                for line in f:
+                    f.write(json.dumps(handle(json.loads(line))) + "\n")
+                    f.flush()
+            except (OSError, ValueError):
+                pass
+
+
+def main():
+    if os.geteuid() != 0:
+        sys.exit("run as root (it is normally started by systemd: rane-sl3d.service)")
+    load()
+    log("modes: " + ", ".join(f"{o}={modes[o]}" for o in OUTPUTS))
+    threading.Thread(target=server, daemon=True).start()
+    worker()
+
+
+if __name__ == "__main__":
+    main()

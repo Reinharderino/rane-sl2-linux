@@ -166,18 +166,47 @@ dkms add -m "$PKG" -v "$VER"
 dkms build -m "$PKG" -v "$VER" -k "$KVER"
 dkms install -m "$PKG" -v "$VER" -k "$KVER" --force
 
-step "Installing the SL3 output switch"
-# The SL3 powers up with both deck outputs on analogue thru; sl3-thru routes
-# them to USB audio. udev runs it on every plug-in, in the background so a
-# slow device does not hold up udev.
-if python3 -c "import usb.core" 2>/dev/null; then
-    install -m 0755 "$HERE/sl3-thru" /usr/local/bin/sl3-thru
-    cat > /etc/udev/rules.d/90-rane-sl3.rules <<'RULE'
-# Rane SL3: route the deck outputs to USB audio when it is plugged in
-ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1cc5", ATTR{idProduct}=="0001", RUN+="/usr/bin/systemd-run --no-block /usr/local/bin/sl3-thru usb"
-RULE
-    udevadm control --reload
-    echo "  sl3-thru installed; the SL3 switches to USB audio on every plug-in"
+step "Installing the SL3 routing service and panel"
+# The SL3 powers up with both deck outputs on analogue thru. rane-sl3d puts
+# each output on USB audio while an app plays and back on thru when it stops
+# (or crashes), and re-applies that after a suspend, resume or replug.
+missing=""
+python3 -c "import usb.core" 2>/dev/null || missing="$missing python3-usb"
+/usr/bin/python3 -c "import gi; gi.require_version('Gtk', '4.0')" 2>/dev/null || missing="$missing python3-gi gir1.2-gtk-4.0"
+if [[ -n $missing ]] && command -v apt-get >/dev/null; then
+    apt-get install -y $missing || true
+fi
+if /usr/bin/python3 -c "import usb.core" 2>/dev/null; then
+    install -D -m 0644 "$HERE/sl3lib.py" /usr/local/lib/rane-sl3/sl3lib.py
+    install -m 0755 "$HERE/sl3d" "$HERE/sl3-thru" "$HERE/sl3-panel" /usr/local/bin/
+    rm -f /etc/udev/rules.d/90-rane-sl3.rules        # replaced by the service
+    udevadm control --reload || true
+    cat > /etc/systemd/system/rane-sl3d.service <<'UNIT'
+[Unit]
+Description=Rane SL3 output routing (USB audio / analogue thru)
+After=sound.target
+
+[Service]
+ExecStart=/usr/local/bin/sl3d
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    cat > /usr/share/applications/rane-sl3-panel.desktop <<'DESK'
+[Desktop Entry]
+Type=Application
+Name=Rane SL3
+Comment=SL3 outputs: USB audio or analogue thru
+Exec=/usr/local/bin/sl3-panel
+Icon=audio-card
+Categories=AudioVideo;Audio;Settings;
+DESK
+    systemctl daemon-reload
+    systemctl enable --now rane-sl3d.service
+    systemctl restart rane-sl3d.service
+    echo "  rane-sl3d running; open 'Rane SL3' from the app menu or run sl3-panel"
 else
     echo "  python3-usb is missing: skipped. Install it (sudo apt install python3-usb) and rerun"
 fi

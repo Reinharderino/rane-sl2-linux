@@ -7,7 +7,12 @@ VER=1.0
 
 dkms remove -m "$PKG" -v "$VER" --all || true
 rm -rf "/usr/src/$PKG-$VER"
-rm -f /etc/udev/rules.d/90-rane-sl3.rules /usr/local/bin/sl3-thru
+systemctl disable --now rane-sl3d.service 2>/dev/null || true
+rm -f /etc/systemd/system/rane-sl3d.service /usr/share/applications/rane-sl3-panel.desktop
+rm -f /usr/local/bin/sl3d /usr/local/bin/sl3-thru /usr/local/bin/sl3-panel /etc/rane-sl3.json
+rm -rf /usr/local/lib/rane-sl3
+systemctl daemon-reload || true
+rm -f /etc/udev/rules.d/90-rane-sl3.rules
 udevadm control --reload || true
 depmod -a
 echo

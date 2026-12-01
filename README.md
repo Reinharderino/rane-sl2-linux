@@ -350,47 +350,63 @@ from Serato's INF files:
 | **Rane SL 2 (ASIO mode)** | **`1cc5:0013`** |
 | Rane SL 2 (Scratch Live mode) | `1cc5:0014` |
 
-## Rane SL3 (experimental)
+## Rane SL3
 
 The SL3 (`1cc5:0001`) gets the same treatment. Its descriptors
-(`doc/lsusb-sl3.txt`) have the same layout as the SL2's, with three
-differences that the quirk accounts for:
+(`doc/lsusb-sl3.txt`) have the same layout as the SL2's, with these
+differences, which the quirk accounts for:
 
 | | SL2 | SL3 |
 |---|---|---|
-| Channels each way | 4 | 6: CH1-2 AUX, CH3-4 deck 1, CH5-6 deck 2 |
+| Channels each way | 4 | 6: CH1-2 Aux, CH3-4 left deck, CH5-6 right deck |
 | Sample format | 24 bit in 4 byte slots, `S32_LE` | 24 bit packed in 3 bytes, `S24_3LE` |
-| Interface 3 | HID, left to `usbhid` | vendor specific, ignored by the quirk |
+| Sample rate | fixed 44100 | **44100 or 48000**, set per stream |
+| Interface 3 | HID, left to `usbhid` | vendor-class control pipe, left free for `rane-sl3d` |
 
-The SL3 runs at a fixed **48000 Hz**, not the SL2's 44100. Like the SL2 it
-stalls the UAC2 clock requests (`sl3-clock-probe` gets a pipe error), so the
-rate was measured: the 1 kHz timecode tone read 919 Hz with the stream
-declared as 44100, the 44100/48000 ratio. In Mixxx, set the sample rate to
-**48000 Hz** for the SL3.
+**Sample rate.** Like the SL2, the SL3 stalls the UAC2 clock requests
+(`sl3-clock-probe` gets a pipe error), but its firmware accepts the UAC1
+endpoint rate control, so the patch points the kernel's rate setting at that
+path for the SL3. Pick 44100 or 48000 in Mixxx's Sound Hardware preferences;
+the box powers up at 48000. Before this, the rate was measured from the
+timecode: the 1 kHz tone read 919 Hz with the stream declared as 44100,
+the 44100/48000 ratio. `sl2-signal-check --rate 44100` checks the other rate.
 
 ### Outputs: USB audio vs analogue thru
 
 The SL3 decides per output whether it plays the computer's audio or passes
 its input straight through. It powers up with Aux on USB and **both decks on
-thru**, so the decks play the turntables, not Mixxx, until a host switches
-them. Rane's software did that; here `sl3-thru` does, using the protocol
-documented by [pepeleedj/Rane-SL3-Macos-ARM-Driver](https://github.com/pepeleedj/Rane-SL3-Macos-ARM-Driver)
-(`docs/SL3-COMMANDS.md`, control bytes 8/14/20):
+thru**, and falls back to thru when it loses bus power or is suspended.
+Rane's software switched it; here the `rane-sl3d` service does, using the
+protocol documented by [pepeleedj/Rane-SL3-Macos-ARM-Driver](https://github.com/pepeleedj/Rane-SL3-Macos-ARM-Driver)
+(`docs/SL3-COMMANDS.md`, control bytes 8/14/20).
+
+Each output has a mode:
+
+| Mode | Behaviour |
+|---|---|
+| `auto` (default) | USB audio while an app has the SL3 open, analogue thru within 0.2 s of it closing, so a Mixxx crash leaves the turntables playing |
+| `usb` | always USB audio |
+| `thru` | always analogue thru |
+
+The service also re-checks the box every 5 s, which re-applies the routing
+after a suspend, resume or replug. Modes persist in `/etc/rane-sl3.json`.
+
+Set them from the **Rane SL3** panel in the app menu (`sl3-panel`), which also
+shows the stream rate, the LINE/PHONO switches and input clipping, or from
+the command line:
 
 ```bash
-sudo ./sl3-thru status   # rate, input switches, each output's source
-sudo ./sl3-thru usb      # 48 kHz, all outputs to USB audio
-sudo ./sl3-thru thru     # all outputs to analogue thru
+sl3-thru status
+sl3-thru auto            # all outputs
+sl3-thru usb left        # left deck always on USB
+sl3-thru thru aux
 ```
 
-`install.sh` installs it with a udev rule that runs `sl3-thru usb` on every
-plug-in (needs `python3-usb`). The SL3 also drops the decks back to thru
-when it loses bus power or is suspended, which happened on battery here, so
-the quirk disables USB autosuspend for it. `sl3-thru` only sends read
-commands and the three routing writes; it refuses the opcodes that rewrite
-the SL3's EEPROM or change its USB identity.
-
-Output channels match the inputs: 1-2 Aux, 3-4 left deck, 5-6 right deck.
+`install.sh` installs the service (`rane-sl3d.service`), the panel and
+`sl3-thru`, pulling in `python3-usb` and GTK 4 for Python with apt if they
+are missing. The quirk also disables USB autosuspend for the SL3. The tools
+only send read commands and the three routing writes; they refuse the
+opcodes that rewrite the SL3's EEPROM or change its USB identity.
 
 PipeWire claims the SL3 too (as "SL 3 Analog Surround 2.1"). To keep it off
 the device, as in "Keep PipeWire off the device" below, a rule matching the
@@ -408,6 +424,8 @@ monitor.alsa.rules = [
 
 In Mixxx the SL3 shows `S24_3LE`; Mixxx converts it. `sl2-signal-check` uses
 `plughw` for the SL3 for the same reason.
+
+![Rane SL3 panel](doc/sl3-panel.png)
 
 ## Upstream submission
 

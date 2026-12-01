@@ -138,6 +138,8 @@ def main():
     ap.add_argument("-d", "--seconds", type=int, default=3, help="seconds to record (default 3)")
     ap.add_argument("-c", "--card", type=int, help="ALSA card index (default: autodetect)")
     ap.add_argument("--sl3", action="store_true", help="with --card: the card is an SL3")
+    ap.add_argument("--rate", type=int, choices=(44100, 48000),
+                    help="SL3 only: stream rate to test (default 48000)")
     ap.add_argument("--deck", type=int,
                     help="channel pair to analyse: 1 = CH1-2, 2 = CH3-4, 3 = CH5-6. "
                          "Default: CH1-2 on the SL2, CH3-4 on the SL3 (its CH1-2 is AUX)")
@@ -153,7 +155,7 @@ def main():
     else:
         card, MODEL = find_card()
     if MODEL == "SL3":
-        CHANNELS, PCM, RATE = 6, "plughw", 48000
+        CHANNELS, PCM, RATE = 6, "plughw", args.rate or 48000
     print(f"{BOLD}Rane {MODEL} on card {card}{OFF}")
     if busy(card):
         die("the device is in use. Close Mixxx (or any other audio program) and try again.")
@@ -213,7 +215,7 @@ def main():
             problems.append(
                 f"The tone is {off:+.1f}% off from 1000 Hz.\n"
                 f"     About -8.1% means the hardware runs at 48000 while the driver declares\n"
-                f"     44100: on an SL3, the installed module predates the 48 kHz fix.\n"
+                f"     44100: on an SL3, the installed module predates the rate fix.\n"
                 f"     A deviation close to +8.8% means the driver declares 48000 Hz\n"
                 f"     while the hardware runs at 44100: the module with the quirk is not\n"
                 f"     active. Check 'dkms status' and reload snd_usb_audio.")
